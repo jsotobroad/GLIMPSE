@@ -1,0 +1,89 @@
+# Plan: Compact Reference Panel Class
+
+**TL;DR**: The dominant reference-panel RAM cost is `HvarRef`, a dense bitmatrix of `n_com_sites × n_ref_haps / 8` bytes. A new `adaptive_hap_matrix` class replaces it with per-row adaptive storage: rows with low minor-allele count (MAF < ~3.1%) use a sparse `vector<uint32_t>` of minor-allele hap indices; high-MAF rows keep a dense bitrow. This is wrapped in a new `compact_ref_haplotype_set` class that is a drop-in base class for `haplotype_set`. No HMM or PBWT logic changes.
+
+---
+
+## Phase 1 — New storage class (no existing files touched)
+
+1. **Create `phase/src/containers/adaptive_hap_matrix.h/.cpp`**
+   - Per-row storage union: dense `unsigned char*` bitrow OR `std::vector<uint32_t>` of minor-allele hap indices
+   - Decision at write time: `minor_count < n_cols / 32` → sparse (break-even: ~3.1% MAF); else → dense
+   - Public interface identical to `bitmatrix`: `allocate(nrow, ncol)`, `set(row, col, bit)`, `get(row, col)` → `unsigned char`
+   - Bonus method: `is_sparse(row)` + `get_minor_haps(row)` → `const vector<uint32_t>&` for fast conditioning_set iteration
+   - Boost serialization: row-type flag + payload per row
+
+## Phase 2 — New reference panel class (no existing files touched)
+
+2. **Create `phase/src/containers/compact_ref_haplotype_set.h/.cpp`** *(depends on step 1)*
+   - Full duplication of `ref_haplotype_set`, replacing only `bitmatrix HvarRef` with `adaptive_hap_matrix HvarRef`
+   - All other members (`ShapRef`, `SvarRef`, `Ypacked`, `A_small_idx`, etc.) unchanged
+   - `build_sparsePBWT()`, `update_full_pbwt_ay()`, etc. copied verbatim — they compile unchanged since `adaptive_hap_matrix` presents the same `get()` interface
+
+## Phase 3 — Wire in (minimal changes to two existing files)
+
+3. **Modify `phase/src/containers/haplotype_set.h`** *(depends on step 2)*
+   - Change base class from `ref_haplotype_set` to `compact_ref_haplotype_set`
+
+4. **Modify `phase/src/containers/conditioning_set.cpp` line 144** — *optional performance step, correctness works without it*
+   - Inner loop `Hvar.set(lrel, k, H.HvarRef.get(lcom, idxHaps_ref[k]))` stays correct as-is
+   - For speed: add fast path using `get_minor_haps(lcom)` when `is_sparse(lcom)`
+
+## Phase 4 — Mirror into split_reference (parallel with phases 1–3)
+
+5. **Copy `adaptive_hap_matrix` and `compact_ref_haplotype_set` into `split_reference/src/containers/`** and update `split_reference`'s `ref_haplotype_set` to use the same base
+   - The `.bin` file format changes; old binaries are incompatible. A version mismatch error should be emitted in the load path.
+
+---
+
+## Relevant files
+
+- `phase/src/containers/bitmatrix.h` — interface to mirror for `adaptive_hap_matrix`
+- `phase/src/containers/ref_haplotype_set.h` / `.cpp` — template for new class; especially `allocate()`, `build_sparsePBWT()`, and the `serialize()` block
+- `phase/src/containers/haplotype_set.h` — base class declaration only
+- `phase/src/containers/conditioning_set.cpp:144` — hot loop, optional fast-path
+- `split_reference/src/containers/ref_haplotype_set.h` / `.cpp` — must produce compatible `.bin` output
+
+## Verification
+
+1. Compile both `phase` and `split_reference` after each phase
+2. Run `split_reference` on the tutorial chunk; confirm new `.bin` loads in `phase`
+3. Run `phase` on tutorial data (`tutorial/step5_script_impute.sh`); diff output BCF against baseline with `bcftools stats`
+4. Add `HvarRef.bytes_used()` diagnostic print vs old `n_com_sites * n_ref_haps / 8` to confirm savings
+5. ASAN/Valgrind smoke test on the new per-row dense array destructor
+
+## Decisions / Scope
+
+- **In scope**: `HvarRef` only. `ShapRef`, `SvarRef`, `Ypacked`, `A_small_idx`, HMM buffers all out of scope.
+- **Binary format breaks**: old `.bin` files must be regenerated via `split_reference`. Add version tag mismatch error in load path.
+- **Option B** (full duplication, not member shadowing) used for `compact_ref_haplotype_set` — safer and clearer.
+- **conditioning_set fast-path** deferred until correctness is verified.
+
+---
+
+## Implementation note
+
+This plan was written assuming `phase` and `split_reference` each had their own copy of
+`ref_haplotype_set`/`bitmatrix`. In this repo they are actually the same files, shared via
+symlinks into `common/src/containers/`. The implementation follows the plan's intent
+(adaptive per-row storage for `HvarRef`, version-tagged binary format break) but adapts the
+mechanics to that structure:
+
+- `adaptive_hap_matrix.{h,cpp}` was added to `common/src/containers/` (symlinked into both
+  `phase/src/containers/` and `split_reference/src/containers/`, matching the existing
+  convention for `bitmatrix.h`), rather than duplicated per-tool.
+- No new `compact_ref_haplotype_set` class was created. Since `ref_haplotype_set` is already
+  the single shared class, `HvarRef`'s type was changed in place
+  (`common/src/containers/ref_haplotype_set.h/.cpp`) from `bitmatrix` to `adaptive_hap_matrix`,
+  and `build_sparsePBWT()` calls `HvarRef.compact()` once all writes are done and before the
+  PBWT-construction reads begin. This made Phase 3/4's "wire in" and "mirror into
+  split_reference" steps unnecessary — both tools pick up the change automatically.
+- The `conditioning_set.cpp` fast-path (Phase 3, step 4) was deferred, per the plan's own
+  scope decision.
+- The version bump needed a second `BOOST_CLASS_VERSION` registration, on `haplotype_set`
+  in `phase/src/containers/haplotype_set.h`, in addition to the one on `ref_haplotype_set`.
+  Boost's own class-version check is keyed on the *static type* named at each `ar &` call
+  site (`ref_haplotype_set` in `split_reference`, `haplotype_set` in `phase`), not on which
+  `serialize()` body actually runs, so both names need the same registered version or boost's
+  internal check rejects a same-version file before the plan's own version guard ever runs.
+  This was caught by an end-to-end split_reference → phase run on synthetic data.

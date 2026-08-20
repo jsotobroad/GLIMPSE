@@ -30,9 +30,11 @@
 #include <utils/checksum_utils.h>
 
 #include <containers/variant_map.h>
-#include <containers/bitmatrix.h>
+#include <containers/adaptive_hap_matrix.h>
 #include "boost/serialization/serialization.hpp"
 #include "boost/serialization/vector.hpp"
+#include "boost/serialization/version.hpp"
+#include "boost/archive/archive_exception.hpp"
 
 static int p3decode[128] ;
 #define ENCODE_MAX1 64		     /* ~64 */
@@ -118,7 +120,7 @@ public:
 	std::vector < int > common2tot;						//reverse mapping common idx -> i_site
 	std::vector < std::vector < int > > ShapRef;				// Rare alleles per haplotype
 	std::vector < std::vector <int> > SvarRef;
-	bitmatrix HvarRef;								// Bitmatrix of haplotypes, variant first / transpose of Hhap;
+	adaptive_hap_matrix HvarRef;						// Haplotypes, variant first / transpose of Hhap; dense or sparse per row
 
 	std::vector < unsigned char > Ypacked;
 	std::vector < std::vector <int > > A_small_idx;
@@ -145,6 +147,13 @@ public:
 	template<class Archive>
 	void serialize(Archive & ar, const unsigned int version)
 	{
+		//Binary format version 0 stored HvarRef as a plain bitmatrix; version 1 switched
+		//to adaptive_hap_matrix's per-row dense/sparse layout, which is incompatible.
+		//Reject old files with the same exception the caller already catches to produce
+		//a "please regenerate with split_reference" hint, instead of misparsing the bytes.
+		if (Archive::is_loading::value && version < 1)
+			throw boost::archive::archive_exception(boost::archive::archive_exception::unsupported_class_version);
+
 		ar & n_tot_sites;
 		ar & n_rar_sites;
 		ar & n_com_sites;
@@ -175,5 +184,7 @@ public:
 		crc.process_data(A_small_idx);
 	}
 };
+
+BOOST_CLASS_VERSION(ref_haplotype_set, 1)
 
 #endif
