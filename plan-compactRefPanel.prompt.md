@@ -86,4 +86,34 @@ mechanics to that structure:
   site (`ref_haplotype_set` in `split_reference`, `haplotype_set` in `phase`), not on which
   `serialize()` body actually runs, so both names need the same registered version or boost's
   internal check rejects a same-version file before the plan's own version guard ever runs.
-  This was caught by an end-to-end split_reference → phase run on synthetic data.
+  This was caught by an end-to-end split_reference → phase run on synthetic data (see below).
+- `adaptive_hap_matrix` does not pad its column count to a multiple of 8 the way `bitmatrix`
+  does. `bitmatrix` needs that padding for whole-row `memset`/`transpose`, but this class
+  never does either, and an early version that copied the padding anyway leaked a handful
+  of phantom always-zero "exception" entries into the sparse index list for rows near the
+  threshold. Caught by the standalone unit test (see below), fixed by tracking the exact
+  requested column count instead of a padded one.
+
+## Verification deviations
+
+The plan's verification section assumed access to the real tutorial dataset (chr22 from
+1000 Genomes) already downloaded. That data wasn't present locally and downloading it was
+out of scope for this change, so verification substituted two lighter-weight checks that
+cover the same ground:
+
+- **Step 2/3 (tutorial chunk, diff against baseline)** → replaced with a small synthetic
+  reference panel (200 haplotypes x 2000 sites, allele frequencies spanning both sides of
+  the ~3.1% MAF sparsity threshold) run through both a pre-change baseline build (via a
+  `git worktree` at the prior commit) and the new code. `split_reference` → `phase` output
+  BCFs were byte-for-byte identical between baseline and new code (aside from an embedded
+  timestamp), and the new `.bin` was smaller, as expected. This also caught the
+  `BOOST_CLASS_VERSION` bug above and confirmed old `.bin` files are now rejected with a
+  clear version-mismatch error instead of being misparsed.
+- **Step 5 (ASAN/Valgrind smoke test)** → run against a standalone unit test of
+  `adaptive_hap_matrix` directly (dense/sparse boundary rows, non-byte-aligned column
+  counts, serialization round-trip, checksum stability) under ASan+UBSan, rather than the
+  full `phase`/`split_reference` binaries, since the class's own dense-array lifecycle is
+  what step 5 was targeting.
+
+Steps 1 and 4 (compile after each phase; `bytes_used()` diagnostic) were followed as
+written.
