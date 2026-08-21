@@ -30,7 +30,7 @@
 #include <utils/checksum_utils.h>
 
 #include <containers/variant_map.h>
-#include <containers/bitmatrix.h>
+#include <containers/adaptive_hap_matrix.h>
 #include "boost/serialization/serialization.hpp"
 #include "boost/serialization/vector.hpp"
 
@@ -118,7 +118,7 @@ public:
 	std::vector < int > common2tot;						//reverse mapping common idx -> i_site
 	std::vector < std::vector < int > > ShapRef;				// Rare alleles per haplotype
 	std::vector < std::vector <int> > SvarRef;
-	bitmatrix HvarRef;								// Bitmatrix of haplotypes, variant first / transpose of Hhap;
+	adaptive_hap_matrix HvarRef;						// Haplotypes, variant first / transpose of Hhap; dense or sparse per row
 
 	std::vector < unsigned char > Ypacked;
 	std::vector < std::vector <int > > A_small_idx;
@@ -154,7 +154,17 @@ public:
 		ar & major_alleles;
 		ar & common2tot;
 		ar & ShapRef;
+		//HvarRef (de)serializes in the same plain dense bitmatrix format bitmatrix itself
+		//used, so existing .bin files stay compatible. On load it comes back addressed by
+		//padded dims (mirroring bitmatrix); n_com_sites/n_ref_haps are already populated
+		//above (in stream order) and give it the true, unpadded row/column counts needed
+		//to fix up the dims and do the sparse/dense per-row split.
 		ar & HvarRef;
+		if (Archive::is_loading::value)
+		{
+			HvarRef.compact(n_com_sites, n_ref_haps);
+			vrb.bullet("Size HvarRef (" + stb.str(HvarRef.bytes_used()/(1024*1024)) + " Mb)");
+		}
 		ar & Ypacked;
 		ar & A_small_idx;
 	}

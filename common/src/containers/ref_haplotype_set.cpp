@@ -48,6 +48,13 @@ void ref_haplotype_set::build_sparsePBWT(const variant_map & M)
 {
 	tac.clock();
 
+	//All HvarRef.set() calls from genotype reading are done by this point and the rest
+	//of this function only reads via HvarRef.get(), so this is the single point in both
+	//phase (direct VCF mode) and split_reference where every row can be safely switched
+	//to whichever of dense/sparse storage is smaller.
+	HvarRef.compact();
+	vrb.bullet("Size HvarRef (" + stb.str(HvarRef.bytes_used()/(1024*1024)) + " Mb)");
+
 	if (SvarRef.empty())
 	{
 		SvarRef= std::vector<std::vector<int>>(n_tot_sites);
