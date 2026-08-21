@@ -77,6 +77,24 @@ void adaptive_hap_matrix::compact() {
 	}
 }
 
+// Called once right after deserializing via the bitmatrix-compatible serialize(), which
+// leaves this object addressed by padded row/column counts (mirroring what bitmatrix
+// produced on disk). Frees any phantom padding rows, fixes the dims to the true,
+// unpadded counts, then runs the normal per-row sparse/dense compaction.
+void adaptive_hap_matrix::compact(unsigned int true_n_rows, unsigned int true_n_cols) {
+	for (unsigned long int row = true_n_rows ; row < n_rows ; row++)
+		if (dense_rows[row]) std::free(dense_rows[row]);
+	dense_rows.resize(true_n_rows);
+	sparse_idx.resize(true_n_rows);
+	sparse_default.resize(true_n_rows);
+
+	n_rows = true_n_rows;
+	n_cols = true_n_cols;
+	n_bytes_per_row = (n_cols+7)/8;
+
+	compact();
+}
+
 unsigned long int adaptive_hap_matrix::bytes_used() const {
 	unsigned long int total = 0;
 	for (unsigned long int row = 0 ; row < n_rows ; row++) {

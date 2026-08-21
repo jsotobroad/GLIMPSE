@@ -32,7 +32,6 @@
 #include <containers/bitmatrix.h>
 #include <containers/genotype_set.h>
 #include <containers/ref_haplotype_set.h>
-#include "boost/serialization/version.hpp"
 
 class haplotype_set : public ref_haplotype_set {
 public:
@@ -164,13 +163,5 @@ public:
 		crc.process_data(tar_hapid2ind);
 	}
 };
-
-//haplotype_set doesn't declare its own serialize(); it inherits ref_haplotype_set's.
-//But boost keys its own internal class-version check off the *static type* named at
-//each ar&/ar<</ar>> call site, not off whichever serialize() body actually runs: split_reference
-//streams a plain ref_haplotype_set while phase streams a haplotype_set, so both type
-//names need the same registered version or boost's own check (independent of the
-//in-body version guard in ref_haplotype_set::serialize) rejects a same-version file.
-BOOST_CLASS_VERSION(haplotype_set, 1)
 
 #endif

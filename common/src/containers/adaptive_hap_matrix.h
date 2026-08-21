@@ -35,7 +35,6 @@
 #include <utils/checksum_utils.h>
 #include "boost/serialization/serialization.hpp"
 #include "boost/serialization/array.hpp"
-#include "boost/serialization/vector.hpp"
 
 // Per-row adaptive storage for a haplotype x variant bitmatrix. Each row is kept
 // either as a dense packed bitrow (same byte layout as bitmatrix) or, once compact()
@@ -61,6 +60,7 @@ public:
 
 	void allocate(unsigned int nrow, unsigned int ncol);
 	void compact();
+	void compact(unsigned int true_n_rows, unsigned int true_n_cols);
 
 	void set(unsigned int row, unsigned int col, unsigned char bit);
 	unsigned char get(unsigned int row, unsigned int col) const;
@@ -73,34 +73,60 @@ public:
 
 	unsigned long int bytes_used() const;
 
+	// On-disk format is intentionally identical to bitmatrix's: same field names/order
+	// (n_bytes, n_cols, n_rows, then one flat dense byte array), same row/column padding
+	// to a multiple of 8. This is invoked the normal boost way (`ar & HvarRef`), not via
+	// a hand-rolled envelope, so boost's own per-class bookkeeping bytes come out
+	// identical to what a plain bitmatrix member would have produced -- existing .bin
+	// files stay readable and this change doesn't force reference panels to be
+	// regenerated. On load the object is left in an all-dense state addressed by the
+	// *padded* dims read from the stream (exactly mirroring what bitmatrix did); the
+	// caller must follow up with compact(true_n_rows, true_n_cols) once it knows the
+	// true, unpadded dims (ref_haplotype_set gets those from its own n_com_sites/
+	// n_ref_haps fields, serialized just before this one) to fix up the dims and get
+	// the sparse/dense per-row split. On save, dims are already the true ones (compact()
+	// always runs before save via build_sparsePBWT), so padding is simply derived here.
 	friend class boost::serialization::access;
 	template<class Archive>
 	void serialize(Archive & ar, const unsigned int version)
 	{
-		ar & n_cols;
-		ar & n_rows;
-		ar & n_bytes_per_row;
-
-		if (Archive::is_loading::value)
+		if constexpr (Archive::is_saving::value)
 		{
+			const unsigned long int padded_rows = n_rows + ((n_rows%8)?(8-(n_rows%8)):0);
+			const unsigned long int padded_cols = n_cols + ((n_cols%8)?(8-(n_cols%8)):0);
+			const unsigned long int bytes_per_row = padded_cols/8;
+			unsigned long int n_bytes = bytes_per_row*padded_rows;
+
+			ar & n_bytes;
+			ar & padded_cols;
+			ar & padded_rows;
+
+			std::vector < unsigned char > row_buf(bytes_per_row);
+			for (unsigned long int row = 0 ; row < padded_rows ; row++)
+			{
+				std::fill(row_buf.begin(), row_buf.end(), (unsigned char)0);
+				if (row < n_rows) for (unsigned long int col = 0 ; col < n_cols ; col++)
+					if (get((unsigned int)row, (unsigned int)col)) row_buf[col/8] |= (1 << (7-(col%8)));
+				ar & boost::serialization::make_array<unsigned char>(row_buf.data(), bytes_per_row);
+			}
+		}
+		else
+		{
+			unsigned long int n_bytes, padded_cols, padded_rows;
+			ar & n_bytes;
+			ar & padded_cols;
+			ar & padded_rows;
+
+			n_rows = padded_rows;
+			n_cols = padded_cols;
+			n_bytes_per_row = padded_cols/8;
 			dense_rows = std::vector < unsigned char * > (n_rows, nullptr);
 			sparse_idx = std::vector < std::vector < uint32_t > > (n_rows);
 			sparse_default = std::vector < unsigned char > (n_rows, 0);
-		}
-
-		for (unsigned long int row = 0 ; row < n_rows ; row++)
-		{
-			unsigned char flag = Archive::is_loading::value ? 0 : (dense_rows[row] ? 0 : 1);
-			ar & flag;
-			if (flag == 0)
+			for (unsigned long int row = 0 ; row < n_rows ; row++)
 			{
-				if (Archive::is_loading::value) dense_rows[row] = (unsigned char*)std::malloc(n_bytes_per_row);
+				dense_rows[row] = (unsigned char*)std::malloc(n_bytes_per_row);
 				ar & boost::serialization::make_array<unsigned char>(dense_rows[row], n_bytes_per_row);
-			}
-			else
-			{
-				ar & sparse_default[row];
-				ar & sparse_idx[row];
 			}
 		}
 	}

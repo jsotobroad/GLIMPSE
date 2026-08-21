@@ -33,8 +33,6 @@
 #include <containers/adaptive_hap_matrix.h>
 #include "boost/serialization/serialization.hpp"
 #include "boost/serialization/vector.hpp"
-#include "boost/serialization/version.hpp"
-#include "boost/archive/archive_exception.hpp"
 
 static int p3decode[128] ;
 #define ENCODE_MAX1 64		     /* ~64 */
@@ -147,13 +145,6 @@ public:
 	template<class Archive>
 	void serialize(Archive & ar, const unsigned int version)
 	{
-		//Binary format version 0 stored HvarRef as a plain bitmatrix; version 1 switched
-		//to adaptive_hap_matrix's per-row dense/sparse layout, which is incompatible.
-		//Reject old files with the same exception the caller already catches to produce
-		//a "please regenerate with split_reference" hint, instead of misparsing the bytes.
-		if (Archive::is_loading::value && version < 1)
-			throw boost::archive::archive_exception(boost::archive::archive_exception::unsupported_class_version);
-
 		ar & n_tot_sites;
 		ar & n_rar_sites;
 		ar & n_com_sites;
@@ -163,7 +154,17 @@ public:
 		ar & major_alleles;
 		ar & common2tot;
 		ar & ShapRef;
+		//HvarRef (de)serializes in the same plain dense bitmatrix format bitmatrix itself
+		//used, so existing .bin files stay compatible. On load it comes back addressed by
+		//padded dims (mirroring bitmatrix); n_com_sites/n_ref_haps are already populated
+		//above (in stream order) and give it the true, unpadded row/column counts needed
+		//to fix up the dims and do the sparse/dense per-row split.
 		ar & HvarRef;
+		if (Archive::is_loading::value)
+		{
+			HvarRef.compact(n_com_sites, n_ref_haps);
+			vrb.bullet("Size HvarRef (" + stb.str(HvarRef.bytes_used()/(1024*1024)) + " Mb)");
+		}
 		ar & Ypacked;
 		ar & A_small_idx;
 	}
@@ -184,7 +185,5 @@ public:
 		crc.process_data(A_small_idx);
 	}
 };
-
-BOOST_CLASS_VERSION(ref_haplotype_set, 1)
 
 #endif

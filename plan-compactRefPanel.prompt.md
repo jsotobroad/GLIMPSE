@@ -56,6 +56,7 @@
 
 - **In scope**: `HvarRef` only. `ShapRef`, `SvarRef`, `Ypacked`, `A_small_idx`, HMM buffers all out of scope.
 - **Binary format breaks**: old `.bin` files must be regenerated via `split_reference`. Add version tag mismatch error in load path.
+  *(Superseded — see "Follow-up: preserving `.bin` compatibility" below. The format ended up unchanged.)*
 - **Option B** (full duplication, not member shadowing) used for `compact_ref_haplotype_set` — safer and clearer.
 - **conditioning_set fast-path** deferred until correctness is verified.
 
@@ -117,3 +118,41 @@ cover the same ground:
 
 Steps 1 and 4 (compile after each phase; `bytes_used()` diagnostic) were followed as
 written.
+
+## Follow-up: preserving `.bin` compatibility
+
+After the initial implementation above (which bumped `BOOST_CLASS_VERSION` and rejected
+old `.bin` files), it turned out to be possible — and preferable — to keep the on-disk
+format completely unchanged, so existing reference panels don't need to be regenerated
+after upgrading `phase`. The trade-off: `.bin` files stay exactly the size they were before
+(no disk savings); the RAM savings now apply only while `phase`/`split_reference` hold the
+panel in memory, which is what the RAM problem was actually about.
+
+Mechanically, this decouples the *on-disk* layout from the *in-memory* layout, which were
+previously the same thing:
+
+- `adaptive_hap_matrix::serialize()` writes/reads the exact same byte layout `bitmatrix`
+  always used (same field order, same row/column padding to a multiple of 8, one flat dense
+  byte array) — no per-row sparse/dense flag on disk. It's still invoked the normal boost way
+  (`ar & HvarRef`, not a hand-rolled call), so boost's own per-class bookkeeping bytes
+  (confirmed empirically: 5 bytes — a class id and a version, written once per class the
+  first time it's serialized in an archive) come out identical to what a plain `bitmatrix`
+  member would have produced, without needing to reproduce boost internals by hand.
+- On load, the object comes back fully dense, addressed by the *padded* dims read from the
+  stream (mirroring `bitmatrix` exactly). `ref_haplotype_set::serialize()` then calls a new
+  `HvarRef.compact(n_com_sites, n_ref_haps)` overload — using its own already-deserialized,
+  true (unpadded) dimension fields — which frees the phantom padding rows, corrects the dims,
+  and performs the normal per-row sparse/dense split. This is the same `compact()` used by
+  `build_sparsePBWT()` for the direct-VCF build path, just reached via a different entry
+  point for the load-from-`.bin` path.
+- The `BOOST_CLASS_VERSION` bumps on `ref_haplotype_set` and `haplotype_set` (and the
+  version-mismatch throw) were reverted — no longer needed, since the format didn't change.
+
+Verified: a unit test confirms `adaptive_hap_matrix`'s serialized bytes are byte-for-byte
+identical to `bitmatrix`'s own serialized bytes for the same bit pattern (in both
+directions — a plain `bitmatrix` can read back what `adaptive_hap_matrix` wrote, and vice
+versa). End-to-end: the *original pre-change baseline* `split_reference` binary's `.bin`
+output loads successfully in the reworked `phase` binary, and produces imputed output
+byte-for-byte identical to the original baseline pipeline's output; a freshly-generated
+`.bin` from the reworked `split_reference` is also byte-for-byte identical to the baseline's
+`.bin` for the same input.
